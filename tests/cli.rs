@@ -325,6 +325,23 @@ fn missing_theme_and_opt_outs_match_baseline_byte_for_byte() {
     );
     assert!(garbled_out.status.success());
     assert_eq!(garbled_out.stdout, baseline.stdout);
+
+    // Garbled multibyte `colors.toml` must not panic and must match baseline byte-for-byte.
+    let multibyte = TempHome::with_theme_contents(
+        "multibyte",
+        "mode = \"dark\"\nbackground = \"#1a1b26\"\nforeground = \"#a9b1d6\"\naccent = \"──\"\n",
+    );
+    let multibyte_out = run_headless(
+        multibyte.path(),
+        &["--effect", "wipe"],
+        &[("SSAVER_DUMP", "ansi")],
+    );
+    assert!(
+        multibyte_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&multibyte_out.stderr)
+    );
+    assert_eq!(multibyte_out.stdout, baseline.stdout);
 }
 
 #[test]

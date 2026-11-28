@@ -2,6 +2,7 @@
 
 use std::{
     env, fs,
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -10,6 +11,7 @@ use anyhow::{Result, bail};
 use crate::vt::DEFAULT_FG;
 
 const THEME_REL_PATH: &str = ".local/state/omarchy/current/theme/colors.toml";
+const MAX_THEME_FILE_BYTES: u64 = 64 * 1024;
 const MIN_ACCENT_LUMINANCE_DIFF: f64 = 0.2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -162,7 +164,15 @@ pub fn load() -> Option<Palette> {
 }
 
 pub fn load_from_path(path: &Path) -> Option<Palette> {
-    let contents = fs::read_to_string(path).ok()?;
+    let file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_THEME_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_THEME_FILE_BYTES {
+        return None;
+    }
+    let contents = String::from_utf8(bytes).ok()?;
     parse(&contents)
 }
 
@@ -181,14 +191,19 @@ pub fn parse(contents: &str) -> Option<Palette> {
 
     for raw_line in contents.lines() {
         let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with('[') {
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let (key, raw_value) = line.split_once('=')?;
+        if line.starts_with('[') {
+            break;
+        }
+        let Some((key, raw_value)) = line.split_once('=') else {
+            continue;
+        };
         let key = key.trim();
-        let value = parse_toml_value(raw_value)?;
         match key {
             "mode" => {
+                let value = parse_toml_value(raw_value)?;
                 if value.eq_ignore_ascii_case("dark") {
                     mode = Some(Mode::Dark);
                 } else if value.eq_ignore_ascii_case("light") {
@@ -197,16 +212,18 @@ pub fn parse(contents: &str) -> Option<Palette> {
                     return None;
                 }
             }
-            "background" => background = Some(parse_color(value)?),
-            "foreground" => foreground = Some(parse_color(value)?),
-            "accent" => accent = Some(parse_color(value)?),
-            "bright_foreground" => bright_foreground = parse_color(value),
-            "red" => red = parse_color(value),
-            "orange" => orange = parse_color(value),
-            "yellow" => yellow = parse_color(value),
-            "green" => green = parse_color(value),
-            "blue" => blue = parse_color(value),
-            "magenta" => magenta = parse_color(value),
+            "background" => background = Some(parse_color(parse_toml_value(raw_value)?)?),
+            "foreground" => foreground = Some(parse_color(parse_toml_value(raw_value)?)?),
+            "accent" => accent = Some(parse_color(parse_toml_value(raw_value)?)?),
+            "bright_foreground" => {
+                bright_foreground = parse_toml_value(raw_value).and_then(parse_color);
+            }
+            "red" => red = parse_toml_value(raw_value).and_then(parse_color),
+            "orange" => orange = parse_toml_value(raw_value).and_then(parse_color),
+            "yellow" => yellow = parse_toml_value(raw_value).and_then(parse_color),
+            "green" => green = parse_toml_value(raw_value).and_then(parse_color),
+            "blue" => blue = parse_toml_value(raw_value).and_then(parse_color),
+            "magenta" => magenta = parse_toml_value(raw_value).and_then(parse_color),
             _ => {}
         }
     }
@@ -241,22 +258,22 @@ fn parse_toml_value(raw: &str) -> Option<&str> {
     let trimmed = raw.trim_start();
     if let Some(rest) = trimmed.strip_prefix('"') {
         let end = rest.find('"')?;
-        let trailing = rest[end + 1..].trim();
+        let trailing = rest.get(end + 1..)?.trim();
         if !trailing.is_empty() && !trailing.starts_with('#') {
             return None;
         }
-        return Some(rest[..end].trim());
+        return Some(rest.get(..end)?.trim());
     }
     if let Some(rest) = trimmed.strip_prefix('\'') {
         let end = rest.find('\'')?;
-        let trailing = rest[end + 1..].trim();
+        let trailing = rest.get(end + 1..)?.trim();
         if !trailing.is_empty() && !trailing.starts_with('#') {
             return None;
         }
-        return Some(rest[..end].trim());
+        return Some(rest.get(..end)?.trim());
     }
     let without_comment = match trimmed.find(" #").or_else(|| trimmed.find("\t#")) {
-        Some(idx) => &trimmed[..idx],
+        Some(idx) => trimmed.get(..idx)?,
         None => trimmed,
     };
     let value = without_comment.trim();
@@ -267,22 +284,35 @@ fn parse_toml_value(raw: &str) -> Option<&str> {
 /// `rgba(r,g,b,a)` (and Hyprland's `rgb(rrggbb)` / `rgba(rrggbbaa)`). Alpha is ignored.
 pub fn parse_color(raw: &str) -> Option<[u8; 3]> {
     let s = raw.trim();
+    if !s.is_ascii() {
+        return None;
+    }
     if let Some(hex) = s.strip_prefix('#') {
         return match hex.len() {
             6 => parse_hex_rgb(hex),
-            8 => parse_hex_rgb(&hex[..6]).filter(|_| parse_hex_byte(&hex[6..8]).is_some()),
+            8 => {
+                parse_hex_byte(hex.get(6..8)?)?;
+                parse_hex_rgb(hex.get(..6)?)
+            }
             _ => None,
         };
     }
     if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         return match hex.len() {
             6 => parse_hex_rgb(hex),
-            8 => parse_hex_rgb(&hex[2..8]).filter(|_| parse_hex_byte(&hex[..2]).is_some()),
+            8 => {
+                parse_hex_byte(hex.get(..2)?)?;
+                parse_hex_rgb(hex.get(2..8)?)
+            }
             _ => None,
         };
     }
-    if s.len() >= 5 && s[..4].eq_ignore_ascii_case("rgb(") && s.ends_with(')') {
-        let inner = s[4..s.len() - 1].trim();
+    if let Some(prefix) = s.get(..4)
+        && prefix.eq_ignore_ascii_case("rgb(")
+        && let Some(inner) = s.get(4..s.len().checked_sub(1)?)
+        && s.ends_with(')')
+    {
+        let inner = inner.trim();
         if !inner.contains(',') && inner.len() == 6 {
             return parse_hex_rgb(inner);
         }
@@ -296,10 +326,15 @@ pub fn parse_color(raw: &str) -> Option<[u8; 3]> {
             parts[2].parse().ok()?,
         ]);
     }
-    if s.len() >= 6 && s[..5].eq_ignore_ascii_case("rgba(") && s.ends_with(')') {
-        let inner = s[5..s.len() - 1].trim();
+    if let Some(prefix) = s.get(..5)
+        && prefix.eq_ignore_ascii_case("rgba(")
+        && let Some(inner) = s.get(5..s.len().checked_sub(1)?)
+        && s.ends_with(')')
+    {
+        let inner = inner.trim();
         if !inner.contains(',') && inner.len() == 8 {
-            return parse_hex_rgb(&inner[..6]).filter(|_| parse_hex_byte(&inner[6..8]).is_some());
+            parse_hex_byte(inner.get(6..8)?)?;
+            return parse_hex_rgb(inner.get(..6)?);
         }
         let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
         if parts.len() != 4 {
@@ -324,9 +359,9 @@ fn parse_hex_rgb(hex: &str) -> Option<[u8; 3]> {
         return None;
     }
     Some([
-        parse_hex_byte(&hex[0..2])?,
-        parse_hex_byte(&hex[2..4])?,
-        parse_hex_byte(&hex[4..6])?,
+        parse_hex_byte(hex.get(0..2)?)?,
+        parse_hex_byte(hex.get(2..4)?)?,
+        parse_hex_byte(hex.get(4..6)?)?,
     ])
 }
 
@@ -594,5 +629,138 @@ mod tests {
         );
         assert!(BackgroundMode::parse("1a2b3c").is_err());
         assert!(BackgroundMode::parse("purple").is_err());
+    }
+
+    #[test]
+    fn multibyte_values_do_not_panic_for_any_key() {
+        for bad in [
+            "──",
+            "#──",
+            "#──────",
+            "0x──",
+            "0x──ab",
+            "rgb(──)",
+            "rgba(──)",
+            "🎨🎨🎨",
+            "café",
+        ] {
+            assert_eq!(parse_color(bad), None, "expected '{bad}' to return None");
+        }
+
+        let base = "mode = \"dark\"\nbackground = \"#1a1b26\"\nforeground = \"#a9b1d6\"\naccent = \"#7aa2f7\"\n";
+        for required_key in ["mode", "background", "foreground", "accent"] {
+            let input = format!("{base}{required_key} = \"──\"\n");
+            assert_eq!(
+                parse(&input),
+                None,
+                "multibyte value in required key '{required_key}' should return None"
+            );
+        }
+        for optional_key in [
+            "bright_foreground",
+            "red",
+            "orange",
+            "yellow",
+            "green",
+            "blue",
+            "magenta",
+        ] {
+            let input = format!("{base}{optional_key} = \"──\"\n");
+            let palette = parse(&input).expect("multibyte optional key should be skipped");
+            assert_eq!(palette.accent, [0x7a, 0xa2, 0xf7]);
+        }
+    }
+
+    #[test]
+    fn stops_parsing_at_first_section_header() {
+        let toml = r##"
+            mode = "dark"
+            background = "#1a1b26"
+            foreground = "#a9b1d6"
+            accent = "#7aa2f7"
+
+            [waybar]
+            background = "#ff0000"
+            accent = "#00ff00"
+            mode = "light"
+        "##;
+        let palette = parse(toml).expect("top-level palette");
+        assert_eq!(palette.mode, Mode::Dark);
+        assert_eq!(palette.background, [0x1a, 0x1b, 0x26]);
+        assert_eq!(palette.accent, [0x7a, 0xa2, 0xf7]);
+    }
+
+    #[test]
+    fn ignores_unrecognised_lines_when_required_keys_parse() {
+        let toml = r##"
+            mode = "dark"
+            background = "#1a1b26"
+            foreground = "#a9b1d6"
+            accent = "#7aa2f7"
+            stray_line_without_equals
+            multi = [
+              "foo",
+              "bar",
+            ]
+            unterminated_unknown = "still ignored
+        "##;
+        let palette = parse(toml).expect("valid required keys");
+        assert_eq!(palette.background, [0x1a, 0x1b, 0x26]);
+        assert_eq!(palette.foreground, [0xa9, 0xb1, 0xd6]);
+        assert_eq!(palette.accent, [0x7a, 0xa2, 0xf7]);
+    }
+
+    #[test]
+    fn infers_mode_from_background_luminance_when_omitted() {
+        let dark = parse(
+            r##"
+            background = "#1a1b26"
+            foreground = "#a9b1d6"
+            accent = "#7aa2f7"
+        "##,
+        )
+        .unwrap();
+        assert_eq!(dark.mode, Mode::Dark);
+
+        let light = parse(
+            r##"
+            background = "#eff1f5"
+            foreground = "#4c4f69"
+            accent = "#1e66f5"
+        "##,
+        )
+        .unwrap();
+        assert_eq!(light.mode, Mode::Light);
+    }
+
+    #[test]
+    fn enforces_size_cap_and_rejects_non_utf8_files() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = env::temp_dir().join(format!("omarchy-theme-unit-{}-{id}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let header = "mode = \"dark\"\nbackground = \"#1a1b26\"\nforeground = \"#a9b1d6\"\naccent = \"#7aa2f7\"\n";
+        let at_cap_path = dir.join("at_cap.toml");
+        let mut at_cap = header.to_owned();
+        at_cap.push_str(&"#".repeat(MAX_THEME_FILE_BYTES as usize - at_cap.len()));
+        assert_eq!(at_cap.len() as u64, MAX_THEME_FILE_BYTES);
+        fs::write(&at_cap_path, &at_cap).unwrap();
+        assert!(load_from_path(&at_cap_path).is_some());
+
+        let over_cap_path = dir.join("over_cap.toml");
+        at_cap.push('#');
+        assert_eq!(at_cap.len() as u64, MAX_THEME_FILE_BYTES + 1);
+        fs::write(&over_cap_path, &at_cap).unwrap();
+        assert_eq!(load_from_path(&over_cap_path), None);
+
+        let non_utf8_path = dir.join("non_utf8.toml");
+        let mut bad_bytes = header.as_bytes().to_vec();
+        bad_bytes.extend_from_slice(&[0xff, 0xfe, 0x80]);
+        fs::write(&non_utf8_path, &bad_bytes).unwrap();
+        assert_eq!(load_from_path(&non_utf8_path), None);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
