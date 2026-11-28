@@ -12,7 +12,7 @@ use crate::vt::DEFAULT_FG;
 
 const THEME_REL_PATH: &str = ".local/state/omarchy/current/theme/colors.toml";
 const MAX_THEME_FILE_BYTES: u64 = 64 * 1024;
-const MIN_ACCENT_LUMINANCE_DIFF: f64 = 0.2;
+const MIN_CONTRAST_RATIO: f64 = 3.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {
@@ -81,20 +81,44 @@ pub struct Palette {
 impl Palette {
     /// Two-stop final gradient `[start, end]` for ttfx effects.
     ///
-    /// Uses `[accent, bright_foreground (fallback foreground)]`, unless `accent`
-    /// has too little luminance contrast against `background` and `foreground`
-    /// improves on it, in which case it falls back to
-    /// `[foreground, bright_foreground (fallback foreground)]`.
+    /// Prefers `[accent, bright_foreground (fallback foreground)]` and ensures
+    /// both stops meet the WCAG contrast threshold (`>= 3.0`) against `background`,
+    /// falling back to other contrasting palette colours or a background-inverse
+    /// fallback (`#ffffff` / `#000000`).
     pub fn stops(&self, background: [u8; 3]) -> [[u8; 3]; 2] {
-        let end = self.bright_foreground.unwrap_or(self.foreground);
-        let bg_lum = relative_luminance(background);
-        let accent_diff = (relative_luminance(self.accent) - bg_lum).abs();
-        let fg_diff = (relative_luminance(self.foreground) - bg_lum).abs();
-        if accent_diff < MIN_ACCENT_LUMINANCE_DIFF && fg_diff > accent_diff {
-            [self.foreground, end]
-        } else {
-            [self.accent, end]
-        }
+        let start = pick_contrasting(
+            &[
+                Some(self.accent),
+                Some(self.foreground),
+                self.bright_foreground,
+                Some(self.background),
+            ],
+            background,
+        );
+        let end = pick_contrasting(
+            &[
+                self.bright_foreground,
+                Some(self.foreground),
+                Some(self.background),
+                Some(self.accent),
+            ],
+            background,
+        );
+        [start, end]
+    }
+
+    /// Default foreground for unstyled cells, checked for WCAG contrast (`>= 3.0`)
+    /// against `background`.
+    pub fn default_fg(&self, background: [u8; 3]) -> [u8; 3] {
+        pick_contrasting(
+            &[
+                Some(self.foreground),
+                self.bright_foreground,
+                Some(self.background),
+                Some(self.accent),
+            ],
+            background,
+        )
     }
 
     /// Rainbow gradient stops for `colorshift`, skipping missing keys.
@@ -132,24 +156,15 @@ pub struct ResolvedTheme {
 }
 
 impl ResolvedTheme {
-    pub fn disabled() -> Self {
-        Self {
-            palette: None,
-            background: [0, 0, 0],
-            default_fg: DEFAULT_FG,
-        }
-    }
-
     pub fn resolve(no_theme: bool, background_mode: BackgroundMode) -> Self {
-        if no_theme {
-            return Self::disabled();
-        }
-        Self::from_palette(load(), background_mode)
+        Self::from_palette((!no_theme).then(load).flatten(), background_mode)
     }
 
     pub fn from_palette(palette: Option<Palette>, background_mode: BackgroundMode) -> Self {
         let background = background_mode.resolve(palette.as_ref());
-        let default_fg = palette.as_ref().map_or(DEFAULT_FG, |p| p.foreground);
+        let default_fg = palette
+            .as_ref()
+            .map_or(DEFAULT_FG, |p| p.default_fg(background));
         Self {
             palette,
             background,
@@ -389,6 +404,31 @@ pub fn relative_luminance(rgb: [u8; 3]) -> f64 {
     0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2])
 }
 
+/// WCAG 2.x contrast ratio in `[1.0, 21.0]`.
+pub fn contrast_ratio(a: [u8; 3], b: [u8; 3]) -> f64 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+fn inverse_fallback(background: [u8; 3]) -> [u8; 3] {
+    if contrast_ratio([0xff; 3], background) >= contrast_ratio([0; 3], background) {
+        [0xff; 3]
+    } else {
+        [0; 3]
+    }
+}
+
+fn pick_contrasting(candidates: &[Option<[u8; 3]>], background: [u8; 3]) -> [u8; 3] {
+    for color in candidates.iter().flatten().copied() {
+        if contrast_ratio(color, background) >= MIN_CONTRAST_RATIO {
+            return color;
+        }
+    }
+    inverse_fallback(background)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -528,7 +568,10 @@ mod tests {
     }
 
     #[test]
-    fn low_contrast_accent_falls_back_to_foreground() {
+    fn wcag_contrast_checks_both_stops_and_default_fg() {
+        assert!((contrast_ratio([0xff; 3], [0; 3]) - 21.0).abs() < 1e-6);
+        assert!((contrast_ratio([0x12, 0x34, 0x56], [0x12, 0x34, 0x56]) - 1.0).abs() < 1e-6);
+
         let dark_low_contrast = parse(
             r##"
             mode = "dark"
@@ -573,9 +616,8 @@ mod tests {
             [[0x7a, 0xa2, 0xf7], [0xc0, 0xca, 0xf5]]
         );
 
-        // Light theme forced onto black background: accent (#6e6e6e) is still
-        // better contrast than black foreground (#000000), so keep accent.
-        let white_on_black = parse(
+        // White theme: auto resolves to white bg, keeping [#6e6e6e, #000000] and #000000 default_fg.
+        let white = parse(
             r##"
             mode = "light"
             background = "#ffffff"
@@ -585,10 +627,78 @@ mod tests {
         "##,
         )
         .unwrap();
+        let white_auto = ResolvedTheme::from_palette(Some(white.clone()), BackgroundMode::Auto);
+        assert_eq!(white_auto.background, [0xff, 0xff, 0xff]);
         assert_eq!(
-            white_on_black.stops([0, 0, 0]),
+            white.stops(white_auto.background),
             [[0x6e, 0x6e, 0x6e], [0x00, 0x00, 0x00]]
         );
+        assert_eq!(white_auto.default_fg, [0x00, 0x00, 0x00]);
+
+        // White theme forced onto black background: bright_foreground/foreground (#000000)
+        // fail contrast, so end stop and default_fg fall back to #ffffff.
+        let white_black = ResolvedTheme::from_palette(Some(white.clone()), BackgroundMode::Black);
+        assert_eq!(white_black.background, [0, 0, 0]);
+        let white_black_stops = white.stops(white_black.background);
+        assert_eq!(white_black_stops, [[0x6e, 0x6e, 0x6e], [0xff, 0xff, 0xff]]);
+        assert_eq!(white_black.default_fg, [0xff, 0xff, 0xff]);
+        assert!(contrast_ratio(white_black_stops[0], [0, 0, 0]) >= MIN_CONTRAST_RATIO);
+        assert!(contrast_ratio(white_black_stops[1], [0, 0, 0]) >= MIN_CONTRAST_RATIO);
+        assert!(contrast_ratio(white_black.default_fg, [0, 0, 0]) >= MIN_CONTRAST_RATIO);
+
+        // Catppuccin Latte forced onto black background: accent (#1e66f5, ratio ~3.8) passes,
+        // while #4c4f69 (ratio ~2.6) fails, so end stop and default_fg fall back to #eff1f5.
+        let latte = parse(
+            r##"
+            mode = "light"
+            background = "#eff1f5"
+            foreground = "#4c4f69"
+            bright_foreground = "#4c4f69"
+            accent = "#1e66f5"
+        "##,
+        )
+        .unwrap();
+        let latte_black = ResolvedTheme::from_palette(Some(latte.clone()), BackgroundMode::Black);
+        let latte_black_stops = latte.stops(latte_black.background);
+        assert_eq!(latte_black_stops, [[0x1e, 0x66, 0xf5], [0xef, 0xf1, 0xf5]]);
+        assert_eq!(latte_black.default_fg, [0xef, 0xf1, 0xf5]);
+        assert!(contrast_ratio(latte_black_stops[0], [0, 0, 0]) >= MIN_CONTRAST_RATIO);
+        assert!(contrast_ratio(latte_black_stops[1], [0, 0, 0]) >= MIN_CONTRAST_RATIO);
+        assert!(contrast_ratio(latte_black.default_fg, [0, 0, 0]) >= MIN_CONTRAST_RATIO);
+
+        // When every palette colour has < 3.0 contrast against a forced bg, fall back to inverse.
+        let all_dark = parse(
+            r##"
+            mode = "dark"
+            background = "#101010"
+            foreground = "#202020"
+            bright_foreground = "#222222"
+            accent = "#181818"
+        "##,
+        )
+        .unwrap();
+        assert_eq!(
+            all_dark.stops([0, 0, 0]),
+            [[0xff, 0xff, 0xff], [0xff, 0xff, 0xff]]
+        );
+        assert_eq!(all_dark.default_fg([0, 0, 0]), [0xff, 0xff, 0xff]);
+        assert_eq!(
+            all_dark.stops([0xff, 0xff, 0xff]),
+            [[0x18, 0x18, 0x18], [0x22, 0x22, 0x22]]
+        );
+    }
+
+    #[test]
+    fn no_theme_honors_explicit_hex_background_and_preserves_auto_black() {
+        let default_no_theme = ResolvedTheme::resolve(true, BackgroundMode::Auto);
+        assert_eq!(default_no_theme.palette, None);
+        assert_eq!(default_no_theme.background, [0, 0, 0]);
+        assert_eq!(default_no_theme.default_fg, DEFAULT_FG);
+
+        let hex_no_theme = ResolvedTheme::resolve(true, BackgroundMode::Color([0x12, 0x34, 0x56]));
+        assert_eq!(hex_no_theme.palette, None);
+        assert_eq!(hex_no_theme.background, [0x12, 0x34, 0x56]);
+        assert_eq!(hex_no_theme.default_fg, DEFAULT_FG);
     }
 
     #[test]

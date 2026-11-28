@@ -37,16 +37,6 @@ pub struct Animation {
 impl Animation {
     pub fn new(input: String, options: Options, cols: i32, rows: i32) -> Result<Self> {
         let theme = ResolvedTheme::resolve(options.no_theme, options.background);
-        Self::with_theme(input, options, theme, cols, rows)
-    }
-
-    pub fn with_theme(
-        input: String,
-        options: Options,
-        theme: ResolvedTheme,
-        cols: i32,
-        rows: i32,
-    ) -> Result<Self> {
         let cols = cols.max(1);
         let rows = rows.max(1);
         let running = build_effect(&input, &options, &theme, cols, rows)?;
@@ -145,10 +135,6 @@ impl Animation {
     pub fn background(&self) -> [u8; 3] {
         self.theme.background
     }
-
-    pub fn theme(&self) -> &ResolvedTheme {
-        &self.theme
-    }
 }
 
 fn build_effect(
@@ -197,22 +183,9 @@ fn subcommand_has_long_arg(name: &str, long: &str) -> bool {
 
 fn effect_args(name: &str, palette: Option<&Palette>, bg: [u8; 3]) -> Vec<String> {
     let Some(palette) = palette else {
-        if bg == [0, 0, 0] {
-            return vec!["ttfx".to_owned(), name.to_owned()];
-        }
-        return vec![
-            "ttfx".to_owned(),
-            "--terminal-background-color".to_owned(),
-            format_hex(bg),
-            name.to_owned(),
-        ];
+        return vec!["ttfx".to_owned(), name.to_owned()];
     };
-    let mut args = vec![
-        "ttfx".to_owned(),
-        "--terminal-background-color".to_owned(),
-        format_hex(bg),
-        name.to_owned(),
-    ];
+    let mut args = vec!["ttfx".to_owned(), name.to_owned()];
     if name == "colorshift" {
         let stops = palette.colorshift_stops(bg);
         args.push("--gradient-stops".to_owned());
@@ -225,6 +198,16 @@ fn effect_args(name: &str, palette: Option<&Palette>, bg: [u8; 3]) -> Vec<String
         let stops = palette.stops(bg);
         args.push("--final-gradient-stops".to_owned());
         args.extend(stops.into_iter().map(format_hex));
+    } else {
+        let stops = palette.stops(bg);
+        if subcommand_has_long_arg(name, "grid-gradient-stops") {
+            args.push("--grid-gradient-stops".to_owned());
+            args.extend(stops.into_iter().map(format_hex));
+        }
+        if subcommand_has_long_arg(name, "text-gradient-stops") {
+            args.push("--text-gradient-stops".to_owned());
+            args.extend(stops.into_iter().map(format_hex));
+        }
     }
     args
 }
@@ -372,8 +355,6 @@ mod tests {
             effect_args("print", Some(&palette), [0, 0, 0]),
             vec![
                 "ttfx",
-                "--terminal-background-color",
-                "#000000",
                 "print",
                 "--final-gradient-stops",
                 "#7aa2f7",
@@ -384,8 +365,6 @@ mod tests {
             effect_args("colorshift", Some(&palette), palette.background),
             vec![
                 "ttfx",
-                "--terminal-background-color",
-                "#1a1b26",
                 "colorshift",
                 "--gradient-stops",
                 "#f7768e",
@@ -403,14 +382,18 @@ mod tests {
                 "#ad8ee6",
             ]
         );
-        // synthgrid has grid/text gradient flags, not --final-gradient-stops.
+        // synthgrid uses --grid-gradient-stops and --text-gradient-stops.
         assert_eq!(
             effect_args("synthgrid", Some(&palette), palette.background),
             vec![
                 "ttfx",
-                "--terminal-background-color",
-                "#1a1b26",
                 "synthgrid",
+                "--grid-gradient-stops",
+                "#7aa2f7",
+                "#c0caf5",
+                "--text-gradient-stops",
+                "#7aa2f7",
+                "#c0caf5",
             ]
         );
     }

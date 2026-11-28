@@ -31,10 +31,10 @@ omarchy-launch-screensaver [force] [options]
 
 ## Theme
 
-When `~/.local/state/omarchy/current/theme/colors.toml` is present and readable, the screensaver tints ttfx's final gradients with the active theme's `accent` and `bright_foreground` (falling back to `foreground` if `accent` has low contrast against the canvas background), uses the theme's ANSI palette (`red` through `magenta`) for `colorshift`, and sets unstyled text to `foreground`.
+When `~/.local/state/omarchy/current/theme/colors.toml` is present and readable, the screensaver tints ttfx's final gradients (and `synthgrid`'s grid and text gradients) with the active theme's `accent` and `bright_foreground` (checked for WCAG contrast `>= 3.0` against the resolved canvas background, falling back to contrasting palette colours or a background-inverse colour), uses the theme's spectrum keys (`red`, `orange`, `yellow`, `green`, `blue`, `magenta`) for `colorshift`, and sets unstyled text to a contrasting foreground.
 
 - `--background auto` (default) keeps a `#000000` canvas for dark themes and switches to the theme's `background` for light themes. Use `--background theme` to always use the theme background, `--background black` to keep `#000000` with themed foreground colours, or `--background #rrggbb` for an explicit colour.
-- `--no-theme` or `OMARCHY_SCREENSAVER_THEME=off` disables theme loading completely, matching default ttfx colours on `#000000`.
+- `--no-theme` or `OMARCHY_SCREENSAVER_THEME=off` disables theme loading, matching default ttfx colours on `#000000` (while still honouring an explicit `--background #rrggbb`).
 - If `colors.toml` is missing or cannot be parsed, the screensaver silently falls back to default ttfx colours on `#000000`.
 
 ## Build and test

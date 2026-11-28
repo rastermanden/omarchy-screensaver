@@ -255,4 +255,42 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn sgr_39_and_49_reset_fg_and_bg_independently() {
+        let theme_fg = [0x4c, 0x4f, 0x69];
+        let mut cells = vec![Cell::blank(theme_fg); 3];
+        raster_with_default_fg(
+            b"\x1b[38;2;1;2;3;48;2;4;5;6mA\x1b[39mB\x1b[49mC",
+            &mut cells,
+            3,
+            1,
+            theme_fg,
+        )
+        .unwrap();
+        assert_eq!(
+            cells[0],
+            Cell {
+                ch: 'A',
+                fg: [1, 2, 3],
+                bg: Some([4, 5, 6]),
+            }
+        );
+        assert_eq!(
+            cells[1],
+            Cell {
+                ch: 'B',
+                fg: theme_fg,
+                bg: Some([4, 5, 6]),
+            }
+        );
+        assert_eq!(
+            cells[2],
+            Cell {
+                ch: 'C',
+                fg: theme_fg,
+                bg: None,
+            }
+        );
+    }
 }

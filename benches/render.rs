@@ -54,6 +54,7 @@ fn main() {
     let options = Options {
         effect: Some("decrypt".into()),
         seed: Some(1),
+        no_theme: true,
         ..Options::default()
     };
     let mut animation = Animation::new(

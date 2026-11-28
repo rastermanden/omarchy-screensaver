@@ -256,7 +256,7 @@ fn headless_frames_follow_omarchy_theme_palettes() {
         assert!(black_bg_stdout.contains(accent_sgr));
     }
 
-    // Explicit hex background override.
+    // Explicit hex background override (with theme, with --no-theme, with env off, and without colors.toml).
     let home = TempHome::with_fixture("tokyo-night");
     let custom_bg = run_headless(
         home.path(),
@@ -269,6 +269,63 @@ fn headless_frames_follow_omarchy_theme_palettes() {
             .unwrap()
             .contains("bg=#123456")
     );
+
+    let empty = TempHome::new("custom-bg-missing");
+    let missing_hex = run_headless(
+        empty.path(),
+        &["--effect", "wipe", "--background", "#123456"],
+        &[("SSAVER_DUMP", "ansi")],
+    );
+    assert!(missing_hex.status.success());
+    let missing_hex_str = String::from_utf8(missing_hex.stdout.clone()).unwrap();
+    assert!(missing_hex_str.contains("bg=#123456"));
+    assert!(missing_hex_str.contains("\x1b[38;2;131;58;180m"));
+
+    let no_theme_hex = run_headless(
+        home.path(),
+        &["--effect", "wipe", "--no-theme", "--background", "#123456"],
+        &[("SSAVER_DUMP", "ansi")],
+    );
+    assert!(no_theme_hex.status.success());
+    assert_eq!(no_theme_hex.stdout, missing_hex.stdout);
+
+    let env_off_hex = run_headless(
+        home.path(),
+        &["--effect", "wipe", "--background", "#123456"],
+        &[
+            ("SSAVER_DUMP", "ansi"),
+            ("OMARCHY_SCREENSAVER_THEME", "off"),
+        ],
+    );
+    assert!(env_off_hex.status.success());
+    assert_eq!(env_off_hex.stdout, missing_hex.stdout);
+
+    // Light themes forced onto --background black must stay legible (no black-on-black).
+    let white = TempHome::with_fixture("white");
+    let white_black = run_headless(
+        white.path(),
+        &["--effect", "wipe", "--background", "black"],
+        &[("SSAVER_DUMP", "ansi")],
+    );
+    assert!(white_black.status.success());
+    let white_black_str = String::from_utf8(white_black.stdout).unwrap();
+    assert!(white_black_str.contains("bg=#000000"));
+    assert!(white_black_str.contains("\x1b[38;2;110;110;110m"));
+    assert!(white_black_str.contains("\x1b[38;2;255;255;255m"));
+    assert!(!white_black_str.contains("\x1b[38;2;0;0;0m"));
+
+    let latte = TempHome::with_fixture("catppuccin-latte");
+    let latte_black = run_headless(
+        latte.path(),
+        &["--effect", "wipe", "--background", "black"],
+        &[("SSAVER_DUMP", "ansi")],
+    );
+    assert!(latte_black.status.success());
+    let latte_black_str = String::from_utf8(latte_black.stdout).unwrap();
+    assert!(latte_black_str.contains("bg=#000000"));
+    assert!(latte_black_str.contains("\x1b[38;2;30;102;245m"));
+    assert!(latte_black_str.contains("\x1b[38;2;239;241;245m"));
+    assert!(!latte_black_str.contains("\x1b[38;2;76;79;105m"));
 }
 
 #[test]
@@ -362,15 +419,22 @@ fn themed_colorshift_and_synthgrid_render_headlessly() {
     assert!(stdout.contains("\x1b[38;2;247;118;142m"));
     assert!(!stdout.contains("\x1b[38;2;232;20;22m"));
 
-    // synthgrid has no --final-gradient-stops flag; must still run cleanly when themed.
+    // synthgrid uses --grid-gradient-stops and --text-gradient-stops; verify it uses theme stops.
     let synthgrid = run_headless(
         tokyo.path(),
-        &["--effect", "synthgrid", "--frames", "30"],
-        &[],
+        &["--effect", "synthgrid", "--frames", "60"],
+        &[("SSAVER_DUMP", "ansi")],
     );
     assert!(
         synthgrid.status.success(),
         "{}",
         String::from_utf8_lossy(&synthgrid.stderr)
     );
+    let synthgrid_out = String::from_utf8(synthgrid.stdout).unwrap();
+    assert!(
+        synthgrid_out.contains("\x1b[38;2;122;162;247m")
+            || synthgrid_out.contains("\x1b[38;2;192;202;245m"),
+        "expected Tokyo Night theme colours in synthgrid frame"
+    );
+    assert!(!synthgrid_out.contains("\x1b[38;2;204;0;204m"));
 }
