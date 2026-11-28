@@ -9,32 +9,48 @@ pub const DEFAULT_FG: [u8; 3] = [220; 3];
 pub struct Cell {
     pub ch: char,
     pub fg: [u8; 3],
-    pub bg: [u8; 3],
+    pub bg: Option<[u8; 3]>,
 }
 
-impl Default for Cell {
-    fn default() -> Self {
+impl Cell {
+    pub const fn blank(default_fg: [u8; 3]) -> Self {
         Self {
             ch: ' ',
-            fg: DEFAULT_FG,
-            bg: [0; 3],
+            fg: default_fg,
+            bg: None,
         }
     }
 }
 
+impl Default for Cell {
+    fn default() -> Self {
+        Self::blank(DEFAULT_FG)
+    }
+}
+
 pub fn raster(vt: &[u8], out: &mut [Cell], cols: i32, rows: i32) -> Result<bool, &'static str> {
+    raster_with_default_fg(vt, out, cols, rows, DEFAULT_FG)
+}
+
+pub fn raster_with_default_fg(
+    vt: &[u8],
+    out: &mut [Cell],
+    cols: i32,
+    rows: i32,
+    default_fg: [u8; 3],
+) -> Result<bool, &'static str> {
     let cols = cols.max(1);
     let rows = rows.max(1);
     let need = (cols as usize).saturating_mul(rows as usize);
     if out.len() < need {
         return Err("cell buffer too small");
     }
-    Ok(parse_width1(vt, &mut out[..need], cols, rows))
+    Ok(parse_width1(vt, &mut out[..need], cols, rows, default_fg))
 }
 
-fn parse_width1(data: &[u8], out: &mut [Cell], cols: i32, rows: i32) -> bool {
+fn parse_width1(data: &[u8], out: &mut [Cell], cols: i32, rows: i32, default_fg: [u8; 3]) -> bool {
     let (mut x, mut y) = (0i32, 0i32);
-    let (mut fg, mut bg) = ([220u8; 3], [0u8; 3]);
+    let (mut fg, mut bg) = (default_fg, None);
     let mut changed = false;
     let mut i = 0usize;
 
@@ -71,8 +87,14 @@ fn parse_width1(data: &[u8], out: &mut [Cell], cols: i32, rows: i32) -> bool {
                             while index < count {
                                 match nums[index] {
                                     0 => {
-                                        fg = [220; 3];
-                                        bg = [0; 3];
+                                        fg = default_fg;
+                                        bg = None;
+                                    }
+                                    39 => {
+                                        fg = default_fg;
+                                    }
+                                    49 => {
+                                        bg = None;
                                     }
                                     38 if index + 4 < count && nums[index + 1] == 2 => {
                                         fg = [
@@ -83,11 +105,11 @@ fn parse_width1(data: &[u8], out: &mut [Cell], cols: i32, rows: i32) -> bool {
                                         index += 4;
                                     }
                                     48 if index + 4 < count && nums[index + 1] == 2 => {
-                                        bg = [
+                                        bg = Some([
                                             nums[index + 2] as u8,
                                             nums[index + 3] as u8,
                                             nums[index + 4] as u8,
-                                        ];
+                                        ]);
                                         index += 4;
                                     }
                                     _ => {}
@@ -100,14 +122,16 @@ fn parse_width1(data: &[u8], out: &mut [Cell], cols: i32, rows: i32) -> bool {
                             x = (if count >= 2 { nums[1] } else { 1 } - 1).max(0);
                         }
                         b'J' => {
-                            changed |= fill_cells(out, Cell::default());
+                            changed |= fill_cells(out, Cell::blank(default_fg));
                             (x, y) = (0, 0);
                         }
                         b'K' if y >= 0 && y < rows => {
                             let start = y as usize * cols as usize;
                             let from = start + (x.max(0) as usize).min(cols as usize);
-                            changed |=
-                                fill_cells(&mut out[from..start + cols as usize], Cell::default());
+                            changed |= fill_cells(
+                                &mut out[from..start + cols as usize],
+                                Cell::blank(default_fg),
+                            );
                         }
                         _ => {}
                     }
@@ -189,7 +213,7 @@ fn utf8_at(data: &[u8], index: usize) -> (u32, usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cell, raster};
+    use super::{Cell, raster, raster_with_default_fg};
 
     #[test]
     fn reports_only_visible_grid_changes() {
@@ -199,5 +223,36 @@ mod tests {
         assert!(!raster(b"A \n  ", &mut cells, 2, 2).unwrap());
         assert!(raster(b"  \n  ", &mut cells, 2, 2).unwrap());
         assert!(cells.iter().all(|cell| *cell == Cell::default()));
+    }
+
+    #[test]
+    fn distinguishes_explicit_black_bg_from_default_and_uses_default_fg() {
+        let theme_fg = [0x4c, 0x4f, 0x69];
+        let mut cells = vec![Cell::blank(theme_fg); 3];
+        raster_with_default_fg(b"A\x1b[48;2;0;0;0mB\x1b[0mC", &mut cells, 3, 1, theme_fg).unwrap();
+        assert_eq!(
+            cells[0],
+            Cell {
+                ch: 'A',
+                fg: theme_fg,
+                bg: None
+            }
+        );
+        assert_eq!(
+            cells[1],
+            Cell {
+                ch: 'B',
+                fg: theme_fg,
+                bg: Some([0, 0, 0]),
+            }
+        );
+        assert_eq!(
+            cells[2],
+            Cell {
+                ch: 'C',
+                fg: theme_fg,
+                bg: None
+            }
+        );
     }
 }

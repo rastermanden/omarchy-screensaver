@@ -98,6 +98,7 @@ fn main() {
     let allocations = ALLOCATIONS.load(Ordering::Relaxed) - allocations_before;
     let deallocations = DEALLOCATIONS.load(Ordering::Relaxed) - deallocations_before;
     let allocated_bytes = ALLOCATED_BYTES.load(Ordering::Relaxed) - bytes_before;
+    let background = animation.background();
     let mut oracle = vec![0u8; pixels.len()];
     rasterizer
         .render(
@@ -108,6 +109,7 @@ fn main() {
             cols,
             rows,
             SCALE,
+            background,
         )
         .expect("render full-frame oracle");
     assert_eq!(
@@ -143,6 +145,7 @@ fn advance_and_render(
             animation.advance().expect("advance ttfx");
         }
         let current = animation.cells();
+        let background = animation.background();
         if previous_cells.len() == current.len() {
             rasterizer
                 .render_delta(
@@ -154,11 +157,14 @@ fn advance_and_render(
                     cols,
                     rows,
                     SCALE,
+                    background,
                 )
                 .expect("raster frame");
         } else {
             rasterizer
-                .render(pixels, width, height, current, cols, rows, SCALE)
+                .render(
+                    pixels, width, height, current, cols, rows, SCALE, background,
+                )
                 .expect("raster frame");
             previous_cells.resize(current.len(), Default::default());
         }

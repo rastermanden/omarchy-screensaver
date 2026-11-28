@@ -1,7 +1,9 @@
 use std::{env, process::ExitCode};
 
 use anyhow::{Context, Result};
-use omarchy_launch_screensaver::{engine::Animation, launch, options, options::Options, wayland};
+use omarchy_launch_screensaver::{
+    engine::Animation, launch, options, options::Options, theme, wayland,
+};
 
 fn main() -> ExitCode {
     let parsed = match options::parse() {
@@ -87,12 +89,29 @@ fn run_headless(options: Options, input: String) -> Result<i32> {
         animation.rows(),
         animation.effect_name(),
     );
-    if env::var_os("SSAVER_DUMP").is_some() {
-        for row in animation.cells().chunks(animation.cols() as usize) {
-            for cell in row {
-                print!("{}", if cell.ch.is_control() { ' ' } else { cell.ch });
+    if let Some(dump_mode) = env::var_os("SSAVER_DUMP") {
+        if dump_mode == "ansi" {
+            println!("bg={}", theme::format_hex(animation.background()));
+            for row in animation.cells().chunks(animation.cols() as usize) {
+                for cell in row {
+                    print!("\x1b[38;2;{};{};{}m", cell.fg[0], cell.fg[1], cell.fg[2]);
+                    if let Some(bg) = cell.bg {
+                        print!("\x1b[48;2;{};{};{}m", bg[0], bg[1], bg[2]);
+                    }
+                    print!(
+                        "{}\x1b[0m",
+                        if cell.ch.is_control() { ' ' } else { cell.ch }
+                    );
+                }
+                println!();
             }
-            println!();
+        } else {
+            for row in animation.cells().chunks(animation.cols() as usize) {
+                for cell in row {
+                    print!("{}", if cell.ch.is_control() { ' ' } else { cell.ch });
+                }
+                println!();
+            }
         }
     }
     Ok(0)

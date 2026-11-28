@@ -321,7 +321,12 @@ impl App {
         let Some(animation) = &self.animation else {
             return;
         };
-        let (cells, cols, rows) = (animation.cells(), animation.cols(), animation.rows());
+        let (cells, cols, rows, background) = (
+            animation.cells(),
+            animation.cols(),
+            animation.rows(),
+            animation.background(),
+        );
         let mut committed = false;
         for surface in &mut self.surfaces {
             if !surface.configured || !surface.dirty || !surface.frame_ready {
@@ -336,6 +341,7 @@ impl App {
                 cells,
                 cols,
                 rows,
+                background,
             ) {
                 Ok(did_commit) => committed |= did_commit,
                 Err(error) => {
@@ -361,6 +367,7 @@ fn present_surface(
     cells: &[Cell],
     cols: i32,
     rows: i32,
+    background: [u8; 3],
 ) -> Result<bool> {
     let width = surface.width * surface.scale;
     let height = surface.height * surface.scale;
@@ -375,7 +382,9 @@ fn present_surface(
         let (buffer, canvas) = pool
             .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
             .context("creating layer buffer")?;
-        let damage = raster_surface(rasterizer, surface, canvas, width, height, cells, cols, rows)?;
+        let damage = raster_surface(
+            rasterizer, surface, canvas, width, height, cells, cols, rows, background,
+        )?;
         buffer
             .attach_to(surface.layer.wl_surface())
             .context("attaching layer buffer")?;
@@ -385,7 +394,9 @@ fn present_surface(
         let Some(canvas) = pool.canvas(surface.buffer.as_ref().expect("buffer exists")) else {
             return Ok(false);
         };
-        let damage = raster_surface(rasterizer, surface, canvas, width, height, cells, cols, rows)?;
+        let damage = raster_surface(
+            rasterizer, surface, canvas, width, height, cells, cols, rows, background,
+        )?;
         let Some(damage) = damage else {
             surface.dirty = false;
             return Ok(false);
@@ -446,9 +457,10 @@ fn raster_surface(
     cells: &[Cell],
     cols: i32,
     rows: i32,
+    background: [u8; 3],
 ) -> Result<Option<Damage>> {
-    let can_update_incrementally = surface.rendered_grid == (cols, rows)
-        && surface.rendered_cells.len() == cells.len();
+    let can_update_incrementally =
+        surface.rendered_grid == (cols, rows) && surface.rendered_cells.len() == cells.len();
     let damage = if can_update_incrementally {
         rasterizer.render_delta(
             pixels,
@@ -459,6 +471,7 @@ fn raster_surface(
             cols,
             rows,
             surface.scale,
+            background,
         )?
     } else {
         rasterizer.render(
@@ -469,6 +482,7 @@ fn raster_surface(
             cols,
             rows,
             surface.scale,
+            background,
         )?;
         Some(Damage {
             x: 0,

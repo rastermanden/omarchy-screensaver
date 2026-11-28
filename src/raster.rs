@@ -75,11 +75,12 @@ impl Rasterizer {
         cols: i32,
         rows: i32,
         scale: i32,
+        background: [u8; 3],
     ) -> Result<()> {
         validate_target(pixels, width, height, cells, cols, rows)?;
-        fill_rect(pixels, width, height, 0, 0, width, height, [0; 3], 255);
+        fill_rect(pixels, width, height, 0, 0, width, height, background, 255);
         self.draw_region(
-            pixels, width, height, cells, cols, rows, 255, scale, 0, cols, 0, rows,
+            pixels, width, height, cells, cols, rows, background, 255, scale, 0, cols, 0, rows,
         );
         Ok(())
     }
@@ -95,6 +96,7 @@ impl Rasterizer {
         cols: i32,
         rows: i32,
         scale: i32,
+        background: [u8; 3],
     ) -> Result<Option<Damage>> {
         validate_target(pixels, width, height, cells, cols, rows)?;
         let count = cols.max(0) as usize * rows.max(0) as usize;
@@ -135,10 +137,20 @@ impl Rasterizer {
         if x1 <= x0 || y1 <= y0 {
             return Ok(None);
         }
-        fill_rect(pixels, width, height, x0, y0, x1 - x0, y1 - y0, [0; 3], 255);
+        fill_rect(
+            pixels,
+            width,
+            height,
+            x0,
+            y0,
+            x1 - x0,
+            y1 - y0,
+            background,
+            255,
+        );
         self.draw_region(
-            pixels, width, height, cells, cols, rows, 255, scale, col_start, col_end, row_start,
-            row_end,
+            pixels, width, height, cells, cols, rows, background, 255, scale, col_start, col_end,
+            row_start, row_end,
         );
         Ok(Some(Damage {
             x: x0,
@@ -157,6 +169,7 @@ impl Rasterizer {
         cells: &[Cell],
         cols: i32,
         rows: i32,
+        background: [u8; 3],
         alpha: u8,
         scale: i32,
         col_start: i32,
@@ -174,7 +187,7 @@ impl Rasterizer {
                 let cell = cells[row as usize * cols as usize + col as usize];
                 let x = origin_x + col * cell_width;
                 let y = origin_y + row * cell_height;
-                if cell.bg != [0; 3] {
+                if let Some(bg) = cell.bg {
                     fill_rect(
                         pixels,
                         width,
@@ -183,13 +196,14 @@ impl Rasterizer {
                         y,
                         cell_width,
                         cell_height,
-                        cell.bg,
+                        bg,
                         alpha,
                     );
                 }
                 if cell.ch == ' ' || cell.ch == '\0' {
                     continue;
                 }
+                let cell_bg = cell.bg.unwrap_or(background);
                 if let Some(block) = block_element(cell.ch) {
                     draw_block(
                         pixels,
@@ -201,7 +215,7 @@ impl Rasterizer {
                         cell_height,
                         block,
                         cell.fg,
-                        cell.bg,
+                        cell_bg,
                         alpha,
                     );
                     continue;
@@ -227,7 +241,7 @@ impl Rasterizer {
                     cell_height,
                     glyph,
                     cell.fg,
-                    cell.bg,
+                    cell_bg,
                     alpha,
                 );
             }
@@ -496,12 +510,12 @@ mod tests {
         let cell = Cell {
             ch: '█',
             fg,
-            bg: [0; 3],
+            bg: None,
         };
         let (width, height) = (rasterizer.cell_width, rasterizer.cell_height * 2);
         let mut pixels = vec![0u8; (width * height * 4) as usize];
         rasterizer
-            .render(&mut pixels, width, height, &[cell, cell], 1, 2, 1)
+            .render(&mut pixels, width, height, &[cell, cell], 1, 2, 1, [0; 3])
             .unwrap();
         let expected = [fg[2], fg[1], fg[0], 255];
         for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
@@ -522,18 +536,18 @@ mod tests {
         let lower = Cell {
             ch: '▄',
             fg,
-            bg: [0; 3],
+            bg: None,
         };
         let upper = Cell {
             ch: '▀',
             fg,
-            bg: [0; 3],
+            bg: None,
         };
         let (width, cell_height) = (rasterizer.cell_width, rasterizer.cell_height);
         let height = cell_height * 2;
         let mut pixels = vec![0u8; (width * height * 4) as usize];
         rasterizer
-            .render(&mut pixels, width, height, &[lower, upper], 1, 2, 1)
+            .render(&mut pixels, width, height, &[lower, upper], 1, 2, 1, [0; 3])
             .unwrap();
         let (band_top, band_bottom) = (cell_height * 4 / 8, cell_height + cell_height * 4 / 8);
         for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
@@ -547,6 +561,69 @@ mod tests {
                 *pixel, expected,
                 "row {row} of a lower half over an upper half"
             );
+        }
+    }
+
+    #[test]
+    fn light_background_preserves_empty_cells_and_honors_explicit_black_cell_bg() {
+        let Ok(mut rasterizer) = Rasterizer::load() else {
+            eprintln!("no monospace font; skipping");
+            return;
+        };
+        let light_bg = [0xef, 0xf1, 0xf5];
+        let cells = [
+            Cell {
+                ch: ' ',
+                fg: [0x4c, 0x4f, 0x69],
+                bg: None,
+            },
+            Cell {
+                ch: ' ',
+                fg: [0x4c, 0x4f, 0x69],
+                bg: Some([0, 0, 0]),
+            },
+        ];
+        let (cell_w, height) = (rasterizer.cell_width, rasterizer.cell_height);
+        let width = cell_w * 2;
+        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        rasterizer
+            .render(&mut pixels, width, height, &cells, 2, 1, 1, light_bg)
+            .unwrap();
+        let expected_light = [light_bg[2], light_bg[1], light_bg[0], 255];
+        let expected_black = [0, 0, 0, 255];
+        for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+            let x = index as i32 % width;
+            if x < cell_w {
+                assert_eq!(
+                    *pixel, expected_light,
+                    "empty cell should keep light canvas bg"
+                );
+            } else {
+                assert_eq!(
+                    *pixel, expected_black,
+                    "explicit black cell bg should paint black"
+                );
+            }
+        }
+
+        // Delta render clearing cell 1 back to None must restore light_bg cleanly.
+        let updated = [cells[0], cells[0]];
+        let damage = rasterizer
+            .render_delta(
+                &mut pixels,
+                width,
+                height,
+                &updated,
+                &cells,
+                2,
+                1,
+                1,
+                light_bg,
+            )
+            .unwrap();
+        assert!(damage.is_some());
+        for pixel in pixels.as_chunks::<4>().0 {
+            assert_eq!(*pixel, expected_light);
         }
     }
 }
