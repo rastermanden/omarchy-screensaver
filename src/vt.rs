@@ -3,6 +3,8 @@
 //! ttfx intentionally emits every symbol as one cell. Keeping that invariant here
 //! avoids a second terminal emulator and its conflicting Unicode-width policy.
 
+pub const DEFAULT_FG: [u8; 3] = [220; 3];
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Cell {
     pub ch: char,
@@ -14,7 +16,7 @@ impl Default for Cell {
     fn default() -> Self {
         Self {
             ch: ' ',
-            fg: [220; 3],
+            fg: DEFAULT_FG,
             bg: [0; 3],
         }
     }

@@ -2,10 +2,14 @@ use std::{env, fs, path::PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use crate::theme::BackgroundMode;
+
 #[derive(Clone, Debug)]
 pub struct Options {
     pub force: bool,
     pub headless: bool,
+    pub no_theme: bool,
+    pub background: BackgroundMode,
     pub input_path: Option<PathBuf>,
     pub effect: Option<String>,
     pub cols: i32,
@@ -28,6 +32,8 @@ impl Default for Options {
         Self {
             force: false,
             headless: false,
+            no_theme: false,
+            background: BackgroundMode::Auto,
             input_path: None,
             effect: None,
             cols: 0,
@@ -48,12 +54,19 @@ impl Default for Options {
 }
 
 pub fn parse() -> Result<Option<Options>> {
-    parse_from(env::args().skip(1))
+    let theme_env = env::var("OMARCHY_SCREENSAVER_THEME").ok();
+    parse_from_with_env(env::args().skip(1), theme_env.as_deref())
 }
 
-fn parse_from(args: impl IntoIterator<Item = String>) -> Result<Option<Options>> {
+fn parse_from_with_env(
+    args: impl IntoIterator<Item = String>,
+    theme_env: Option<&str>,
+) -> Result<Option<Options>> {
     let args: Vec<String> = args.into_iter().collect();
     let mut out = Options::default();
+    if theme_env.is_some_and(|value| value.trim().eq_ignore_ascii_case("off")) {
+        out.no_theme = true;
+    }
     let mut i = 0;
     while i < args.len() {
         let raw = &args[i];
@@ -86,6 +99,10 @@ fn parse_from(args: impl IntoIterator<Item = String>) -> Result<Option<Options>>
             "-R" | "--random-effect" | "--random" => out.effect = None,
             "--include-effects" => out.include_effects = split_list(&take("--include-effects")?),
             "--exclude-effects" => out.exclude_effects = split_list(&take("--exclude-effects")?),
+            "--no-theme" => out.no_theme = true,
+            "--background" => {
+                out.background = BackgroundMode::parse(&take("--background")?)?;
+            }
             "--canvas-width" => out.canvas_width = int("--canvas-width", take("--canvas-width")?)?,
             "--canvas-height" => {
                 out.canvas_height = int("--canvas-height", take("--canvas-height")?)?
@@ -162,6 +179,8 @@ Frames are committed only after content invalidation and compositor readiness.
   -R, --random-effect     pick a random effect (default)
   --include-effects LIST  limit random pick (comma-separated)
   --exclude-effects LIST  skip these when random
+  --no-theme              ignore Omarchy theme palette (also OMARCHY_SCREENSAVER_THEME=off)
+  --background MODE       auto|black|theme|#rrggbb (default auto)
   --canvas-width N        0 = output width
   --canvas-height N       0 = output height
   --reuse-canvas          keep canvas between frames (default on)
@@ -184,15 +203,64 @@ then the bundled assets/screensaver.txt.
 mod tests {
     use super::*;
 
+    fn parse_from(args: impl IntoIterator<Item = String>) -> Result<Option<Options>> {
+        parse_from_with_env(args, None)
+    }
+
     #[test]
     fn parses_force_and_effect() {
-        let options = parse_from([
-            "force".into(),
-            "--effect=print".into(),
-        ])
-        .unwrap()
-        .expect("unexpected help");
+        let options = parse_from(["force".into(), "--effect=print".into()])
+            .unwrap()
+            .expect("unexpected help");
         assert!(options.force);
         assert_eq!(options.effect.as_deref(), Some("print"));
+        assert!(!options.no_theme);
+        assert_eq!(options.background, BackgroundMode::Auto);
+    }
+
+    #[test]
+    fn parses_theme_and_background_options() {
+        let options = parse_from(["--no-theme".into(), "--background=theme".into()])
+            .unwrap()
+            .expect("unexpected help");
+        assert!(options.no_theme);
+        assert_eq!(options.background, BackgroundMode::Theme);
+
+        let options = parse_from(["--background".into(), "#1a1b26".into()])
+            .unwrap()
+            .expect("unexpected help");
+        assert_eq!(
+            options.background,
+            BackgroundMode::Color([0x1a, 0x1b, 0x26])
+        );
+
+        let options = parse_from(["--background".into(), "black".into()])
+            .unwrap()
+            .expect("unexpected help");
+        assert_eq!(options.background, BackgroundMode::Black);
+    }
+
+    #[test]
+    fn respects_theme_off_env_var() {
+        let options = parse_from_with_env([], Some("off"))
+            .unwrap()
+            .expect("unexpected help");
+        assert!(options.no_theme);
+
+        let options = parse_from_with_env([], Some("OFF"))
+            .unwrap()
+            .expect("unexpected help");
+        assert!(options.no_theme);
+
+        let options = parse_from_with_env([], Some("on"))
+            .unwrap()
+            .expect("unexpected help");
+        assert!(!options.no_theme);
+    }
+
+    #[test]
+    fn rejects_invalid_background() {
+        assert!(parse_from(["--background".into(), "invalid".into()]).is_err());
+        assert!(parse_from(["--background".into()]).is_err());
     }
 }
