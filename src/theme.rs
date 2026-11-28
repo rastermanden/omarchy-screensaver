@@ -80,12 +80,15 @@ impl Palette {
     /// Two-stop final gradient `[start, end]` for ttfx effects.
     ///
     /// Uses `[accent, bright_foreground (fallback foreground)]`, unless `accent`
-    /// has too little luminance contrast against `background`, in which case it
-    /// falls back to `[foreground, bright_foreground (fallback foreground)]`.
+    /// has too little luminance contrast against `background` and `foreground`
+    /// improves on it, in which case it falls back to
+    /// `[foreground, bright_foreground (fallback foreground)]`.
     pub fn stops(&self, background: [u8; 3]) -> [[u8; 3]; 2] {
         let end = self.bright_foreground.unwrap_or(self.foreground);
-        let diff = (relative_luminance(self.accent) - relative_luminance(background)).abs();
-        if diff < MIN_ACCENT_LUMINANCE_DIFF {
+        let bg_lum = relative_luminance(background);
+        let accent_diff = (relative_luminance(self.accent) - bg_lum).abs();
+        let fg_diff = (relative_luminance(self.foreground) - bg_lum).abs();
+        if accent_diff < MIN_ACCENT_LUMINANCE_DIFF && fg_diff > accent_diff {
             [self.foreground, end]
         } else {
             [self.accent, end]
@@ -533,6 +536,23 @@ mod tests {
         assert_eq!(
             high_contrast.stops([0, 0, 0]),
             [[0x7a, 0xa2, 0xf7], [0xc0, 0xca, 0xf5]]
+        );
+
+        // Light theme forced onto black background: accent (#6e6e6e) is still
+        // better contrast than black foreground (#000000), so keep accent.
+        let white_on_black = parse(
+            r##"
+            mode = "light"
+            background = "#ffffff"
+            foreground = "#000000"
+            bright_foreground = "#000000"
+            accent = "#6e6e6e"
+        "##,
+        )
+        .unwrap();
+        assert_eq!(
+            white_on_black.stops([0, 0, 0]),
+            [[0x6e, 0x6e, 0x6e], [0x00, 0x00, 0x00]]
         );
     }
 

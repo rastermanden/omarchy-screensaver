@@ -23,9 +23,19 @@ omarchy-launch-screensaver [force] [options]
 - `--effect NAME`: pin one effect instead of picking at random; the names are ttfx's effects (`ttfx --help`)
 - `--include-effects LIST`, `--exclude-effects LIST`: narrow the random pick
 - `--seed N`: repeat the same effect and animation
+- `--no-theme`: disable Omarchy theme palette loading (same as `OMARCHY_SCREENSAVER_THEME=off`)
+- `--background MODE`: `auto` (default), `black`, `theme`, or `#rrggbb`
 - `--headless --frames N --cols N --rows N`: render without a display, for tests
 
 `--help` lists the rest.
+
+## Theme
+
+When `~/.local/state/omarchy/current/theme/colors.toml` is present and readable, the screensaver tints ttfx's final gradients with the active theme's `accent` and `bright_foreground` (falling back to `foreground` if `accent` has low contrast against the canvas background), uses the theme's ANSI palette (`red` through `magenta`) for `colorshift`, and sets unstyled text to `foreground`.
+
+- `--background auto` (default) keeps a `#000000` canvas for dark themes and switches to the theme's `background` for light themes. Use `--background theme` to always use the theme background, `--background black` to keep `#000000` with themed foreground colours, or `--background #rrggbb` for an explicit colour.
+- `--no-theme` or `OMARCHY_SCREENSAVER_THEME=off` disables theme loading completely, matching default ttfx colours on `#000000`.
+- If `colors.toml` is missing or cannot be parsed, the screensaver silently falls back to default ttfx colours on `#000000`.
 
 ## Build and test
 
